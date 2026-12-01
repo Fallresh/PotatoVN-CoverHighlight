@@ -1,0 +1,83 @@
+# Visual Studio / .NET user and build files
+*.user
+*.userosscache
+*.suo
+*.rsuser
+*.sln.docstates
+.vs/
+.idea/
+.vscode/
+**/bin/
+**/obj/
+**/artifacts/
+**/Debug/
+**/Release/
+*.pdb
+*.ilk
+*.db
+*.mdb
+*.log
+*.binlog
+*.tmp
+*.cache
+
+# NuGet and generated package output
+**/packages/
+*.nupkg
+*.snupkg
+AppPackages/
+BundleArtifacts/
+
+# Local test / temporary data (patterns without a leading slash cover all levels)
+_tmp/
+_temp/
+tmp/
+temp/
+.cache/
+TestResults/
+*.bak
+*.backup
+*.dmp
+
+# Local backups and archives
+[Bb]ackup*/
+_备份*/
+_backup*/
+_归档*/
+
+# PotatoVN state / database snapshots and local build overrides
+LocalState/
+_PluginXamlHotReload/
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.litedb
+*.csproj.local
+Directory.Build.local.props
+
+# Local credentials and copied/compiled binaries
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+*.dll
+*.exe
+*.msix
+*.appx
+*.pvnplugin
+*.pvnplugin.zip
+
+# Independent host source checkout and unused template submodule metadata
+/PotatoVN/
+/.gitmodules
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+~$*
+*.code-workspace
