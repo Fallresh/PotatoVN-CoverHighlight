@@ -46,10 +46,11 @@
 <details>
 <summary>从源码构建（面向开发者）</summary>
 
-需要 Windows x64、.NET 8 SDK、可访问 NuGet 的环境，以及 PotatoVN `1.10.2.0 x64` 安装文件的读取权限。
-
-工程默认从 `%ProgramW6432%\WindowsApps` 下的对应 Store 包目录读取 `GalgameManager.WinApp.Base.dll`、`0Harmony.dll` 与 `CommunityToolkit.Mvvm.dll`。若安装目录不同，可通过环境变量 `PotatoVnInstalledDir` 或 MSBuild 参数覆盖：
+需要 Windows x64、.NET 8 SDK、可访问 NuGet 的环境，以及 PotatoVN 1.10.2.0 x64 安装文件的读取权限。工程默认从 `%ProgramW6432%\WindowsApps` 下的对应 Store 包目录读取 `GalgameManager.WinApp.Base.dll`、`0Harmony.dll` 和 `CommunityToolkit.Mvvm.dll`。如安装位置不同，可通过环境变量 `PotatoVnInstalledDir` 或 MSBuild 参数 `-p:PotatoVnInstalledDir="<包含上述 DLL 的目录>"` 覆盖。请使用同一版本的宿主 DLL，不要用新版开发分支的契约代替。构建不依赖宿主源码目录，也不分发宿主共享 DLL。
 
 ```powershell
 dotnet restore .\PotatoVN.App.Plugin.sln
-dotnet build .\PotatoVN.App.Plugin.sln -c Release --no-restore -p:PotatoVnInstalledDir="<包含上述 DLL 的目录>"
+dotnet build .\PotatoVN.App.Plugin.sln -c Release --no-restore
+```
+
+Release 构建自动打包到 `PotatoVN.App.PluginBase/artifacts/plugin.pvnplugin.zip`。核心程序集为 `A736a6a15-d3e3-4706-be18-4e9a9deaa149.dll`，ZIP 同时保留资源索引和依赖清单。此版本没有独立 XAML 资源目录。仓库中的 `doc/` 和未参与构建的示例文件是上游插件模板的参考资料，不代表此插件的功能或宿主版本兼容性。
