@@ -54,3 +54,4 @@ dotnet build .\PotatoVN.App.Plugin.sln -c Release --no-restore
 ```
 
 Release 构建自动打包到 `PotatoVN.App.PluginBase/artifacts/plugin.pvnplugin.zip`。核心程序集为 `A736a6a15-d3e3-4706-be18-4e9a9deaa149.dll`，ZIP 同时保留资源索引和依赖清单。此版本没有独立 XAML 资源目录。仓库中的 `doc/` 和未参与构建的示例文件是上游插件模板的参考资料，不代表此插件的功能或宿主版本兼容性。
+</details>
