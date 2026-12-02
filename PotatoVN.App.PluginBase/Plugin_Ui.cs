@@ -4,9 +4,9 @@ using System.Globalization;
 using System.Threading.Tasks;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using PotatoVN.App.PluginBase.Controls.Prefabs;
 using PotatoVN.App.PluginBase.Models;
 using Windows.Foundation;
 using Windows.UI;
@@ -17,42 +17,94 @@ public partial class Plugin
 {
     public FrameworkElement CreateSettingUi()
     {
-        var panel = new StdStackPanel { Padding = new Thickness(12, 4, 12, 12) };
-        AddText("封面高光与特别收藏", 22);
-        AddText("P3 设置预览：设置会保存，但此版本不会修改游戏卡片、右键菜单或宿主筛选。", 14);
+        var panel = new StackPanel
+        {
+            Padding = new Thickness(12, 4, 12, 12),
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        panel.Children.Add(new TextBlock { Text = "封面高光与特别收藏", FontSize = 20 });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "状态高光与特别收藏按卡片即时刷新；颜色输入需为 #RRGGBB。",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap
+        });
 
-        var savedNotice = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var savedNotice = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         if (_recoveredFromInvalidJson)
-            savedNotice.Text = "原设置无法读取，当前显示默认值。编辑并保存前不会覆盖原数据。";
+            SetNotice("原设置无法读取，当前显示默认值。编辑并保存前不会覆盖原数据。");
         panel.Children.Add(savedNotice);
 
         var refreshPreviews = new List<Action>();
         var resetColorEditors = new List<Action>();
         var resetting = false;
 
-        AddText("外观", 18);
-        AddToggle("启用封面高光", "外观总开关，关闭后不使用高光或星标。", _data.Enabled,
-            value => _data.Enabled = value);
-        AddToggle("启用渐变", "对角渐变；关闭后改用主色。", _data.EnableGradient,
-            value => _data.EnableGradient = value);
-        AddNumber("普通边框粗细", "范围 1–8 像素（有效像素）。", _data.BorderThickness, 1, 8, 0.5,
-            value => _data.BorderThickness = value);
-        AddNumber("收藏边框粗细", "范围 1–8 像素（有效像素）。", _data.FavoriteBorderThickness, 1, 8, 0.5,
-            value => _data.FavoriteBorderThickness = value);
-        AddNumber("内侧柔光强度", "0% 关闭，100% 为最强。", _data.InnerGlowIntensity * 100, 0, 100, 5,
-            value => _data.InnerGlowIntensity = value / 100);
-        AddToggle("显示收藏星标", "独立控制特别收藏的角落星标。", _data.ShowFavoriteStar,
-            value => _data.ShowFavoriteStar = value);
+        var defaults = new PluginData();
+        var core = new StackPanel { Spacing = 3 };
+        var coreHeader = new Grid { ColumnSpacing = 8 };
+        coreHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        coreHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        coreHeader.Children.Add(new TextBlock { Text = "核心外观", FontSize = 17, VerticalAlignment = VerticalAlignment.Center });
+        var resetAppearance = new Button { Content = "恢复默认外观参数", Padding = new Thickness(8, 3, 8, 3) };
+        ToolTipService.SetToolTip(resetAppearance,
+            $"描边 0 px、扩散半径 {PluginData.DefaultGlowBlurRadius:0.#} px、强度 {PluginData.DefaultGlowIntensity * 100:0}%；不改配色和开关。");
+        Grid.SetColumn(resetAppearance, 1);
+        coreHeader.Children.Add(resetAppearance);
+        core.Children.Add(coreHeader);
+        AddToggle(core, "启用封面高光", _data.Enabled, value => _data.Enabled = value);
+        AddToggle(core, "启用渐变", _data.EnableGradient, value => _data.EnableGradient = value);
+        var border = AddNumber(core, "普通边框粗细", _data.BorderThickness, 0, 4, 0.5, value => _data.BorderThickness = value, "px");
+        var favoriteBorder = AddNumber(core, "收藏边框粗细", _data.FavoriteBorderThickness, 0, 4, 0.5, value => _data.FavoriteBorderThickness = value, "px");
+        var strength = AddNumber(core, "外光晕柔光强度", _data.OuterGlowIntensity * 100, 0, 100, 5,
+            value => _data.OuterGlowIntensity = value / 100, "%");
+        var radius = AddNumber(core, "外光晕扩散半径", _data.OuterGlowBlurRadius, 0, PluginData.MaxGlowBlurRadius, 0.5,
+            value => _data.OuterGlowBlurRadius = value, "px");
+        resetAppearance.Click += async (_, _) =>
+        {
+            resetting = true;
+            try
+            {
+                border.Value = _data.BorderThickness = defaults.BorderThickness;
+                favoriteBorder.Value = _data.FavoriteBorderThickness = defaults.FavoriteBorderThickness;
+                _data.OuterGlowIntensity = defaults.OuterGlowIntensity;
+                strength.Value = defaults.OuterGlowIntensity * 100;
+                radius.Value = _data.OuterGlowBlurRadius = defaults.OuterGlowBlurRadius;
+            }
+            finally { resetting = false; }
+            await PersistAsync();
+        };
+        AddToggle(core, "显示收藏星标", _data.ShowFavoriteStar, value => _data.ShowFavoriteStar = value);
+        panel.Children.Add(core);
 
-        AddText("特别收藏筛选", 18);
-        AddToggle("仅看特别收藏", "保存设置；P4 接入原生筛选后生效。", _data.FilterFavoritesOnly,
-            value => _data.FilterFavoritesOnly = value);
-        AddToggle("显示侧边栏快捷筛选按钮", "预留选项；P3 不注册按钮。", _data.ShowFavoriteSidebarButton,
-            value => _data.ShowFavoriteSidebarButton = value);
+        var colors = new StackPanel { Spacing = 4 };
+        var colorHeader = new Grid { ColumnSpacing = 8 };
+        colorHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        colorHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        colorHeader.Children.Add(new TextBlock { Text = "状态与收藏配色定制", FontSize = 17, VerticalAlignment = VerticalAlignment.Center });
+        var reset = new Button { Content = "恢复 VNDB 默认配色", Padding = new Thickness(8, 3, 8, 3) };
+        Grid.SetColumn(reset, 1);
+        colorHeader.Children.Add(reset);
+        colors.Children.Add(new TextBlock { Text = "启用后按主色 → 尾色（收藏为三段）显示；关闭渐变时只使用主色。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
 
-        AddText("配色与预览", 18);
-        AddText("请输入 #RRGGBB（例如 #38BDF8）。有效颜色即时保存；禁用样式后保留配色。", 14);
-        var reset = new Button { Content = "恢复 VNDB 默认配色", HorizontalAlignment = HorizontalAlignment.Left };
+        AddStyleRow(colors, "在玩", _data.Playing, defaults.Playing);
+        AddStyleRow(colors, "玩过", _data.Played, defaults.Played);
+        AddStyleRow(colors, "想玩", _data.WantToPlay, defaults.WantToPlay);
+        AddStyleRow(colors, "搁置", _data.Shelved, defaults.Shelved);
+        AddStyleRow(colors, "抛弃", _data.Abandoned, defaults.Abandoned);
+        AddStyleRow(colors, "特别收藏", _data.Favorite, defaults.Favorite);
+        panel.Children.Add(new Expander { Header = colorHeader, Content = colors, IsExpanded = false });
+
+        var filter = new StackPanel { Spacing = 3 };
+        AddToggle(filter, "仅看特别收藏", _data.FilterFavoritesOnly, value => _data.FilterFavoritesOnly = value);
+        AddToggle(filter, "显示侧边栏快捷筛选按钮", _data.ShowFavoriteSidebarButton, value => _data.ShowFavoriteSidebarButton = value);
+        panel.Children.Add(new Expander
+        {
+            Header = "特别收藏筛选（预留）",
+            Content = filter,
+            IsExpanded = false
+        });
+
         reset.Click += async (_, _) =>
         {
             resetting = true;
@@ -60,112 +112,172 @@ public partial class Plugin
             {
                 foreach (var resetEditor in resetColorEditors) resetEditor();
             }
-            finally
-            {
-                resetting = false;
-            }
+            finally { resetting = false; }
             RefreshPreviews();
             await PersistAsync();
         };
-        panel.Children.Add(reset);
-
-        var defaults = new PluginData();
-        AddStyle("在玩", _data.Playing, defaults.Playing);
-        AddStyle("玩过", _data.Played, defaults.Played);
-        AddStyle("想玩", _data.WantToPlay, defaults.WantToPlay);
-        AddStyle("搁置", _data.Shelved, defaults.Shelved);
-        AddStyle("抛弃", _data.Abandoned, defaults.Abandoned);
-        AddStyle("特别收藏", _data.Favorite, defaults.Favorite);
 
         return panel;
 
-        void AddText(string text, double size) => panel.Children.Add(new TextBlock
+        void AddToggle(Panel target, string title, bool initial, Action<bool> set)
         {
-            Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap
-        });
-
-        void AddToggle(string title, string subtitle, bool initial, Action<bool> set)
-        {
-            var toggle = new ToggleSwitch { IsOn = initial, OnContent = "开", OffContent = "关" };
+            var toggle = new ToggleSwitch
+            {
+                IsOn = initial,
+                OnContent = "开",
+                OffContent = "关",
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
             toggle.Toggled += async (_, _) =>
             {
                 set(toggle.IsOn);
                 RefreshPreviews();
                 await PersistAsync();
             };
-            panel.Children.Add(new StdSetting(title, subtitle, toggle));
+            var row = new Grid { ColumnSpacing = 8, MinHeight = 34 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+            Grid.SetColumn(toggle, 1);
+            row.Children.Add(toggle);
+            target.Children.Add(row);
         }
 
-        void AddNumber(string title, string subtitle, double initial, double min, double max, double step,
-            Action<double> set)
+        Slider AddNumber(Panel target, string title, double initial, double min, double max, double step,
+            Action<double> set, string suffix)
         {
-            var slider = new Slider { Minimum = min, Maximum = max, StepFrequency = step, Value = initial, Width = 144 };
-            var readout = new TextBlock();
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var slider = new Slider
+            {
+                Minimum = min,
+                Maximum = max,
+                StepFrequency = step,
+                Value = initial,
+                Width = 150
+            };
+            var readout = new TextBlock { MinWidth = 42, VerticalAlignment = VerticalAlignment.Center };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
             row.Children.Add(slider);
             row.Children.Add(readout);
+            void UpdateReadout() => readout.Text = slider.Value.ToString("0.#", CultureInfo.InvariantCulture) + suffix;
             UpdateReadout();
             slider.ValueChanged += async (_, _) =>
             {
                 UpdateReadout();
+                if (resetting) return;
                 set(slider.Value);
                 await PersistAsync();
             };
-            panel.Children.Add(new StdSetting(title, subtitle, row));
-
-            void UpdateReadout() => readout.Text = slider.Value.ToString("0.#", CultureInfo.InvariantCulture) +
-                (max == 100 ? "%" : " px");
+            var setting = new Grid { ColumnSpacing = 8, MinHeight = 40 };
+            setting.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            setting.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            setting.Children.Add(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center });
+            Grid.SetColumn(row, 1);
+            setting.Children.Add(row);
+            target.Children.Add(setting);
+            return slider;
         }
 
-        void AddStyle(string title, HighlightStyleConfig style, HighlightStyleConfig defaultStyle)
+        void AddStyleRow(Panel target, string title, HighlightStyleConfig style, HighlightStyleConfig defaultStyle)
         {
+            // 所有控件保持同一行；颜色标题使用独立 TextBlock，避免 TextBox.Header/Description 把行撑成多行。
+            var row = new Grid
+            {
+                MinHeight = 34,
+                ColumnSpacing = 4,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            foreach (var width in new[] { 42, 70, 60, 30, 78, 30, 78, 30, 78 })
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(width) });
+
             var preview = new Border
             {
-                Width = 32, Height = 32, CornerRadius = new CornerRadius(5),
+                Width = 38,
+                Height = 24,
+                CornerRadius = new CornerRadius(5),
                 VerticalAlignment = VerticalAlignment.Center
             };
-            var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
-            header.Children.Add(preview);
-            header.Children.Add(new TextBlock { Text = title, FontSize = 17, VerticalAlignment = VerticalAlignment.Center });
-            panel.Children.Add(header);
-            void UpdatePreview()
-            {
-                preview.Background = CreateHighlightBrush(style, _data.EnableGradient);
-                preview.Opacity = _data.Enabled && style.Enabled ? 1 : 0.35;
-            }
-            refreshPreviews.Add(UpdatePreview);
-            UpdatePreview();
-            AddToggle("启用「" + title + "」高光", "", style.Enabled, value => style.Enabled = value);
-            AddColor("主色", style.StartColor, defaultStyle.StartColor, value => style.StartColor = value);
-            if (defaultStyle.MiddleColor is { } middle)
-                AddColor("金属高光色", style.MiddleColor ?? middle, middle, value => style.MiddleColor = value);
-            AddColor("渐变尾色", style.EndColor, defaultStyle.EndColor, value => style.EndColor = value);
-        }
+            row.Children.Add(preview);
+            AddCell(new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }, 1);
 
-        void AddColor(string title, string initial, string defaultColor, Action<string> set)
-        {
-            var input = new TextBox { Text = initial, Width = 124, PlaceholderText = "#RRGGBB" };
-            var setting = new StdSetting(title, "", input);
-            panel.Children.Add(setting);
-            input.TextChanged += async (_, _) =>
+            var toggle = new ToggleSwitch
             {
-                if (!HighlightStyleConfig.TryNormalizeHex(input.Text, out var valid))
-                {
-                    setting.Description = "无效 HEX，请使用 #RRGGBB；未保存。";
-                    return;
-                }
-                setting.Description = "";
-                if (resetting) return;
-                set(valid);
+                IsOn = style.Enabled,
+                OnContent = null,
+                OffContent = null,
+                MinWidth = 0,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            AutomationProperties.SetName(toggle, $"启用{title}配色");
+            AddCell(toggle, 2);
+
+            AddCell(new TextBlock { Text = "主色:", VerticalAlignment = VerticalAlignment.Center }, 3);
+            var start = AddColorBox(style.StartColor, defaultStyle.StartColor, value => style.StartColor = value);
+            AddCell(start, 4);
+            AddCell(new TextBlock { Text = "尾色:", VerticalAlignment = VerticalAlignment.Center }, 5);
+            var end = AddColorBox(style.EndColor, defaultStyle.EndColor, value => style.EndColor = value);
+            AddCell(end, 6);
+
+            if (defaultStyle.MiddleColor is { } middle)
+            {
+                AddCell(new TextBlock { Text = "中色:", VerticalAlignment = VerticalAlignment.Center }, 7);
+                AddCell(AddColorBox(style.MiddleColor ?? middle, middle, value => style.MiddleColor = value), 8);
+            }
+
+            toggle.Toggled += async (_, _) =>
+            {
+                style.Enabled = toggle.IsOn;
                 RefreshPreviews();
                 await PersistAsync();
             };
-            resetColorEditors.Add(() =>
+            refreshPreviews.Add(() =>
             {
-                set(defaultColor);
-                input.Text = defaultColor;
-                setting.Description = "";
+                preview.Background = CreateHighlightBrush(style, _data.EnableGradient);
+                preview.Opacity = _data.Enabled && style.Enabled ? 1 : 0.35;
             });
+            refreshPreviews[^1]();
+            target.Children.Add(row);
+
+            void AddCell(FrameworkElement element, int column)
+            {
+                Grid.SetColumn(element, column);
+                row.Children.Add(element);
+            }
+
+            TextBox AddColorBox(string initial, string defaultColor, Action<string> set)
+            {
+                var box = new TextBox
+                {
+                    Text = initial,
+                    Width = 78,
+                    Height = 30,
+                    PlaceholderText = "#RRGGBB",
+                    FontSize = 11,
+                    Padding = new Thickness(3, 1, 3, 1),
+                    VerticalContentAlignment = VerticalAlignment.Center
+                };
+                ToolTipService.SetToolTip(box, "格式：#RRGGBB");
+                box.TextChanged += async (_, _) =>
+                {
+                    if (!HighlightStyleConfig.TryNormalizeHex(box.Text, out var valid))
+                    {
+                        box.BorderBrush = new SolidColorBrush(Colors.IndianRed);
+                        return;
+                    }
+                    box.ClearValue(Control.BorderBrushProperty);
+                    if (resetting) return;
+                    set(valid);
+                    RefreshPreviews();
+                    await PersistAsync();
+                };
+                resetColorEditors.Add(() =>
+                {
+                    set(defaultColor);
+                    box.Text = defaultColor;
+                    box.ClearValue(Control.BorderBrushProperty);
+                });
+                return box;
+            }
         }
 
         void RefreshPreviews()
@@ -173,16 +285,23 @@ public partial class Plugin
             foreach (var refresh in refreshPreviews) refresh();
         }
 
+        void SetNotice(string text)
+        {
+            savedNotice.Text = text;
+            savedNotice.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         async Task PersistAsync()
         {
             try
             {
+                RefreshTrackedCards();
                 await SaveSettingsAsync();
-                savedNotice.Text = _uninstalling ? "" : "设置已保存。";
+                SetNotice("");
             }
             catch (Exception exception)
             {
-                savedNotice.Text = "设置未能保存，请重试。";
+                SetNotice("设置未能保存，请重试。");
                 _hostApi.Log(InfoBarSeverity.Warning, $"保存封面高光设置失败：{exception.Message}");
             }
         }
@@ -198,10 +317,10 @@ public partial class Plugin
             StartPoint = new Point(0, 0), EndPoint = new Point(1, 1),
             MappingMode = BrushMappingMode.RelativeToBoundingBox
         };
-        brush.GradientStops.Add(new GradientStop { Color = start, Offset = 0 });
+        brush.GradientStops.Add(new GradientStop { Color = start, Offset = 0.12 });
         if (style.MiddleColor is { } middle)
             brush.GradientStops.Add(new GradientStop { Color = ParseColor(middle), Offset = 0.5 });
-        brush.GradientStops.Add(new GradientStop { Color = ParseColor(style.EndColor), Offset = 1 });
+        brush.GradientStops.Add(new GradientStop { Color = ParseColor(style.EndColor), Offset = 0.88 });
         return brush;
     }
 

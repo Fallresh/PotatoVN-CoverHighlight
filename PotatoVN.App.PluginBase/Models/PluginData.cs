@@ -8,19 +8,23 @@ public sealed class PluginData
 {
     public bool Enabled { get; set; } = true;
     public bool EnableGradient { get; set; } = true;
-    public double BorderThickness { get; set; } = 2;
-    public double FavoriteBorderThickness { get; set; } = 3;
-    public double InnerGlowIntensity { get; set; } = 0.35;
+    internal const double MaxGlowBlurRadius = 20;
+    internal const double DefaultGlowBlurRadius = 12;
+    internal const double DefaultGlowIntensity = 0.85;
+    public double BorderThickness { get; set; } = 0;
+    public double FavoriteBorderThickness { get; set; } = 0;
+    public double OuterGlowIntensity { get; set; } = DefaultGlowIntensity;
+    public double OuterGlowBlurRadius { get; set; } = DefaultGlowBlurRadius;
     public bool ShowFavoriteStar { get; set; } = true;
     public bool FilterFavoritesOnly { get; set; }
     public bool ShowFavoriteSidebarButton { get; set; }
 
-    public HighlightStyleConfig Playing { get; set; } = new("#38BDF8", "#0284C7");
-    public HighlightStyleConfig Played { get; set; } = new("#4ADE80", "#16A34A");
-    public HighlightStyleConfig WantToPlay { get; set; } = new("#FEF08A", "#EAB308");
-    public HighlightStyleConfig Shelved { get; set; } = new("#FDBA74", "#EA580C");
-    public HighlightStyleConfig Abandoned { get; set; } = new("#FB7185", "#DC2626");
-    public HighlightStyleConfig Favorite { get; set; } = new("#FFF3B0", "#C87500", "#F5B700");
+    public HighlightStyleConfig Playing { get; set; } = new("#0284C7", "#38BDF8");
+    public HighlightStyleConfig Played { get; set; } = new("#16A34A", "#4ADE80");
+    public HighlightStyleConfig WantToPlay { get; set; } = new("#D97706", "#FDE047");
+    public HighlightStyleConfig Shelved { get; set; } = new("#EA580C", "#FDBA74");
+    public HighlightStyleConfig Abandoned { get; set; } = new("#DC2626", "#FDA4AF");
+    public HighlightStyleConfig Favorite { get; set; } = new("#D97706", "#FEF08A", middleColor: "#F5B700");
     public HashSet<Guid> FavoriteGameUuids { get; set; } = [];
 
     internal static PluginData FromJson(string? json, out bool recoveredFromInvalidJson)
@@ -33,9 +37,10 @@ public sealed class PluginData
             if (data is null) return new PluginData();
 
             var defaults = new PluginData();
-            data.BorderThickness = Bounded(data.BorderThickness, defaults.BorderThickness, 1, 8);
-            data.FavoriteBorderThickness = Bounded(data.FavoriteBorderThickness, defaults.FavoriteBorderThickness, 1, 8);
-            data.InnerGlowIntensity = Bounded(data.InnerGlowIntensity, defaults.InnerGlowIntensity, 0, 1);
+            data.BorderThickness = Bounded(data.BorderThickness, defaults.BorderThickness, 0, 4);
+            data.FavoriteBorderThickness = Bounded(data.FavoriteBorderThickness, defaults.FavoriteBorderThickness, 0, 4);
+            data.OuterGlowIntensity = Bounded(data.OuterGlowIntensity, defaults.OuterGlowIntensity, 0, 1);
+            data.OuterGlowBlurRadius = Bounded(data.OuterGlowBlurRadius, defaults.OuterGlowBlurRadius, 0, MaxGlowBlurRadius);
             data.Playing = HighlightStyleConfig.Normalize(data.Playing, defaults.Playing);
             data.Played = HighlightStyleConfig.Normalize(data.Played, defaults.Played);
             data.WantToPlay = HighlightStyleConfig.Normalize(data.WantToPlay, defaults.WantToPlay);

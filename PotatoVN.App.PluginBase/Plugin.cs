@@ -16,13 +16,13 @@ public partial class Plugin : IPlugin, IPluginSetting
     private IPotatoVnApi _hostApi = null!;
     private PluginData _data = new();
     private bool _recoveredFromInvalidJson;
-    private bool _uninstalling;
+    private volatile bool _uninstalling;
 
     public PluginInfo Info { get; } = new()
     {
         Id = new Guid("736a6a15-d3e3-4706-be18-4e9a9deaa149"),
         Name = "封面高光与特别收藏",
-        Description = "用可自定义的高光区分游戏的游玩状态，并为特别收藏保留独立的高光和星标。\n当前 P3 版本仅用于验收设置与数据保存，尚未接入封面、右键菜单和筛选。"
+        Description = "为「游戏」和「库」中的游戏封面添加可自定义的游玩状态高光。当前版本不添加收藏菜单、星标或筛选。"
     };
 
     public async Task InitializeAsync(IPotatoVnApi hostApi)
@@ -35,8 +35,9 @@ public partial class Plugin : IPlugin, IPluginSetting
         catch (Exception exception)
         {
             _recoveredFromInvalidJson = true;
-            hostApi.Log(InfoBarSeverity.Warning, $"读取封面高光设置失败：{exception.Message}");
+            LogHighlight("读取设置失败", exception);
         }
+        DispatchUi(InitializeHighlightHooks);
     }
 
     private async Task SaveSettingsAsync()
@@ -58,9 +59,10 @@ public partial class Plugin : IPlugin, IPluginSetting
     public async Task OnUninstallAsync(bool deleteData, Action<TimeSpan> extendWaitHandler, CancellationToken cts)
     {
         _uninstalling = true;
+        // 优先清理 UI/Harmony，即使宿主已取消等待也要先提交清理。
+        await StopHighlightHooksAsync();
         // 等正在进行的保存结束。不重写或手工删除宿主管理的插件数据。
         await _saveGate.WaitAsync(cts);
         _saveGate.Release();
-        // P4 在此解除本插件的过滤器、侧栏按钮和页面事件订阅。
     }
 }

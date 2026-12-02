@@ -6,7 +6,8 @@
     <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
     <Nullable>enable</Nullable>
-    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <WebView2EnableCsWinRTProjectionExcludeCoreRef>true</WebView2EnableCsWinRTProjectionExcludeCoreRef>
     <EnableCoreFrameworkTracking>false</EnableCoreFrameworkTracking>
     <AssemblyName>A736a6a15-d3e3-4706-be18-4e9a9deaa149</AssemblyName>
     <BaseOutputPath>bin\CoverHighlight\</BaseOutputPath>
@@ -141,8 +142,24 @@ StampedFiles = stampedFiles.ToArray();
       <HintPath>$(PotatoVnContractPath)</HintPath>
       <Private>false</Private>
     </Reference>
+    <!-- 编译期引用宿主提供的共享程序集，不复制到插件输出。 -->
+    <Reference Include="CommunityToolkit.Mvvm">
+      <HintPath>$(PotatoVnInstalledDir)/CommunityToolkit.Mvvm.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="0Harmony">
+      <HintPath>$(PotatoVnInstalledDir)/0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
   </ItemGroup>
+  <!-- WebView2 import can still mark the managed projection as copy-local. Keep it compile-only. -->
+  <Target Name="ExcludeSharedWebView2" AfterTargets="ResolveAssemblyReferences" BeforeTargets="_CopyFilesMarkedCopyLocal">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Filename)' == 'Microsoft.Web.WebView2.Core.Projection'" />
+    </ItemGroup>
+  </Target>
   <Target Name="CheckPotatoVnContract" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(PotatoVnInstalledDir)/0Harmony.dll') Or !Exists('$(PotatoVnInstalledDir)/CommunityToolkit.Mvvm.dll')" Text="PotatoVN 1.10.2.0 shared libraries not found: $(PotatoVnInstalledDir)" />
     <Error Condition="!Exists('$(PotatoVnContractPath)')" Text="PotatoVN 1.10.2.0 contract not found: $(PotatoVnContractPath)" />
   </Target>
   <ItemGroup>
