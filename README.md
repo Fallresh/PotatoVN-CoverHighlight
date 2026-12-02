@@ -1,10 +1,13 @@
+
 # 游玩状态增强显示与特别收藏
 
 为 **PotatoVN** 的游戏封面添加游玩状态外发光、悬停动态光效与「特别收藏」标记及筛选功能。
 
 > 当前版本：`v1.0.0` ｜ 适配宿主：`PotatoVN 1.10.2.0 (Windows x64)` ｜ 插件 GUID：`736a6a15-d3e3-4706-be18-4e9a9deaa149`
 
-<!-- 在此处拖入 2~3 张实机截图（游戏页外发光 / 特别收藏与右上角筛选 / 插件设置页） -->
+<img width="1207" height="775" alt="Snipaste_2026-12-02_14-53-48" src="https://github.com/user-attachments/assets/b659fe76-99c9-4654-84a8-3cc01d0cddb8" />
+<img width="1205" height="774" alt="Snipaste_2026-12-02_14-55-10" src="https://github.com/user-attachments/assets/0b74be54-2c61-466c-8f56-555214f7b663" />
+<img width="1750" height="943" alt="Snipaste_2026-12-02_14-56-13" src="https://github.com/user-attachments/assets/a8cbc510-c55a-4334-a0fa-d6104a7a0dcb" />
 
 ## 核心功能
 
