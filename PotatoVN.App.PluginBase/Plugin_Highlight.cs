@@ -221,18 +221,17 @@ public partial class Plugin
 
     private void BindRoot(PageState page, FrameworkElement root, Galgame? expected, bool recycled = false)
     {
-        // 扫描一时拿不到索引或模型，不等于虚拟化容器已回收。
-        if (!page.IsCurrent || !page.IsActive || (expected is null && !recycled)) return;
-        if (page.Roots.TryGetValue(root, out var old))
+        // 暂时没有索引不是回收；真正的回收和已跟踪容器换绑不能被 IsLeaving 拦下。
+        if (!page.IsCurrent || (expected is null && !recycled)) return;
+        if (page.Roots.TryGetValue(root, out var tracked))
         {
-            if (expected is not null && ReferenceEquals(old.Expected, expected) && old.Uuid == expected.Uuid)
-            {
-                Probe(old);
-                return;
-            }
-            Release(old);
+            if (recycled) { Release(tracked); return; }
+            NoteContainerBinding(tracked, expected);
+            Probe(tracked);
+            return;
         }
-        if (expected is null) return;
+        if (expected is null || (page.Repeater is null && !page.IsActive && !root.IsLoaded)) return;
+        // The library's game repeater may prepare elements before Page.Loaded/Frame.Navigated.
         var slot = new RootState(page, root, expected);
         page.Roots.Add(root, slot);
         try
@@ -250,7 +249,10 @@ public partial class Plugin
 
     private void Probe(RootState slot)
     {
-        if (!slot.IsCurrent || !slot.Page.IsActive) return;
+        if (!slot.IsCurrent) return;
+        // ElementPrepared may precede the final binding for a recycled library button.
+        if (slot.Page.Repeater is not null && slot.Page.CurrentItem(slot.Root) is { } current)
+            NoteContainerBinding(slot, current);
         // 主 GridView 不遍历选框等宿主控件，只在宿主自己的卡片模板中找卡片。
         var card = slot.Root switch
         {
@@ -267,9 +269,14 @@ public partial class Plugin
                 if (slot.Page.Cards.TryGetValue(card, out var prior)) Release(prior);
                 slot.Card = card;
                 slot.Page.Cards.Add(card, slot);
-                slot.Token = card.RegisterPropertyChangedCallback(_cardGalgameProperty!, slot.GalgameChanged);
                 card.Loaded += slot.Loaded;
+                card.Unloaded += slot.CardUnloaded;
                 card.DataContextChanged += slot.ContextChanged;
+            }
+            if (slot.Token is null && (!slot.CardWasUnloaded || card.IsLoaded))
+            {
+                slot.Token = card.RegisterPropertyChangedCallback(_cardGalgameProperty!, slot.GalgameChanged);
+                slot.CardWasUnloaded = false;
             }
             Refresh(slot);
         }
@@ -281,23 +288,27 @@ public partial class Plugin
         }
     }
 
-    private void Refresh(RootState slot)
+    private void Refresh(RootState slot, bool fromModelProperty = false)
     {
-        if (!slot.IsCurrent || !slot.Page.IsActive || slot.Card is not FrameworkElement card ||
-            !slot.Root.IsLoaded || !card.IsLoaded) return;
-        var game = card.GetValue(_cardGalgameProperty!) as Galgame;
-        var item = slot.Page.CurrentItem(slot.Root);
-        if (IsDifferentGame(slot, game) || IsDifferentGame(slot, item) ||
-            IsDifferentGame(slot, card.DataContext as Galgame))
+        if (!slot.IsCurrent || slot.Card is not FrameworkElement card ||
+            card.GetValue(_cardGalgameProperty!) is not Galgame game || game.Uuid == Guid.Empty) return;
+        if (!fromModelProperty && slot.BoundUuid == Guid.Empty && slot.Expected.Uuid != game.Uuid) return;
+        // GalgameProperty drives the actual cover and title. A lagging container/index must not veto it.
+        if (slot.PendingUuid is Guid pending)
         {
-            ClearGame(slot);
-            return;
+            if (pending != game.Uuid && (slot.BoundUuid == Guid.Empty || slot.BoundUuid == game.Uuid)) return;
+            slot.PendingUuid = null;
         }
-        // Null is transient during navigation and phased binding. An actual recycle has its own event.
-        if (game is null || item is null) return;
+        var identityChanged = slot.BoundUuid != game.Uuid;
+        if (identityChanged) slot.Decoration?.InvalidateBinding();
+        slot.BoundUuid = game.Uuid;
         if (!ReferenceEquals(slot.Game, game))
         {
-            ClearGame(slot);
+            if (slot.Watch is { } previous)
+            {
+                _modelWatches.Remove(previous);
+                Safely("解绑旧游戏状态", previous.Dispose);
+            }
             slot.Game = game;
             slot.Watch = new PlayTypeWatch(game, slot);
             _modelWatches.Add(slot.Watch);
@@ -322,7 +333,10 @@ public partial class Plugin
                 _decorations.Remove(card);
                 decoration.Dispose();
             }
-            if (cover.Children.Count == 0) return;
+            // Library realizes Button/GalgamePrefab before the card is loaded. Keep model
+            // tracking above, but leave first decoration to the root/card Loaded callbacks.
+            if (cover.Children.Count == 0 ||
+                (slot.Page.Repeater is not null && (!slot.Root.IsLoaded || !card.IsLoaded))) return;
             decoration = new Decoration(slot.Page, slot.Root, card, cover);
             _decorations.Add(card, decoration);
         }
@@ -382,6 +396,8 @@ public partial class Plugin
         }
         slot.Watch = null;
         slot.Game = null;
+        slot.BoundUuid = Guid.Empty;
+        slot.PendingUuid = null;
     }
 
     private void HideDecoration(RootState slot)
@@ -390,15 +406,50 @@ public partial class Plugin
         slot.Decoration = null;
     }
 
-    private static bool IsDifferentGame(RootState slot, Galgame? game) =>
-        game is not null && (!ReferenceEquals(game, slot.Expected) || game.Uuid != slot.Uuid);
-
-    private void OnBindingChanged(RootState slot, FrameworkElement? sender, object? newContext)
+    private void MarkPendingBinding(RootState slot, Galgame? game)
     {
-        if (!slot.IsCurrent || !slot.Page.IsActive) return;
-        if ((ReferenceEquals(sender, slot.Card) || ReferenceEquals(sender, slot.Root)) &&
-            IsDifferentGame(slot, newContext as Galgame)) ClearGame(slot);
+        if (game is null || game.Uuid == Guid.Empty) return;
+        // A container callback may lag behind the live item or the authoritative DP.
+        if (slot.Page.CurrentItem(slot.Root)?.Uuid != game.Uuid) return;
+        if (game.Uuid == slot.BoundUuid)
+        {
+            slot.PendingUuid = null;
+            return;
+        }
+        var liveUuid = (slot.Card?.GetValue(_cardGalgameProperty!) as Galgame)?.Uuid;
+        if (liveUuid is { } uuid && uuid != Guid.Empty && uuid != slot.BoundUuid) return;
+        slot.PendingUuid = game.Uuid;
+        slot.Decoration?.InvalidateBinding();
+    }
+
+    private void NoteContainerBinding(RootState slot, Galgame? expected)
+    {
+        if (expected is null || expected.Uuid == Guid.Empty) return;
+        if (slot.Expected.Uuid != expected.Uuid) MarkPendingBinding(slot, expected);
+        slot.Expected = expected;
+    }
+
+    private void OnBindingChanged(RootState slot, FrameworkElement sender, object? newContext)
+    {
+        if (!slot.IsCurrent || (!ReferenceEquals(sender, slot.Card) && !ReferenceEquals(sender, slot.Root))) return;
+        MarkPendingBinding(slot, newContext as Galgame);
         Probe(slot);
+    }
+
+    private void OnCardModelChanged(RootState slot, DependencyObject sender)
+    {
+        if (!slot.IsCurrent || !ReferenceEquals(sender, slot.Card) ||
+            sender.GetValue(_cardGalgameProperty!) is not Galgame { Uuid: var uuid } || uuid == Guid.Empty) return;
+        // A real, nonempty DP change wins over container event order. Stay on this UI callback.
+        slot.PendingUuid = null;
+        Refresh(slot, fromModelProperty: true);
+    }
+
+    private void UnregisterCardModel(RootState slot, FrameworkElement card)
+    {
+        if (slot.Token is not { } token) return;
+        slot.Token = null;
+        Safely("解绑卡片模型属性", () => card.UnregisterPropertyChangedCallback(_cardGalgameProperty!, token));
     }
 
     private void ReleaseCard(RootState slot)
@@ -406,12 +457,12 @@ public partial class Plugin
         ClearGame(slot);
         if (slot.Card is not { } card) return;
         slot.Page.Cards.Remove(card);
+        UnregisterCardModel(slot, card);
         Safely("解绑卡片加载", () => card.Loaded -= slot.Loaded);
+        Safely("解绑卡片卸载", () => card.Unloaded -= slot.CardUnloaded);
         Safely("解绑卡片数据上下文", () => card.DataContextChanged -= slot.ContextChanged);
-        if (slot.Token is { } token)
-            Safely("解绑卡片模型属性", () => card.UnregisterPropertyChangedCallback(_cardGalgameProperty!, token));
         slot.Card = null;
-        slot.Token = null;
+        slot.CardWasUnloaded = false;
     }
 
     private void Release(RootState slot)
@@ -444,7 +495,29 @@ public partial class Plugin
         foreach (var (_, page) in _pages.ToArray())
             if (page.IsActive)
                 foreach (var slot in page.Roots.Values.ToArray())
-                    if (uuid is null || slot.Uuid == uuid) Safely("刷新卡片", () => Probe(slot));
+                    if (uuid is null || slot.BoundUuid == uuid || slot.Uuid == uuid) Safely("刷新卡片", () => Probe(slot));
+    });
+
+    private void RefreshTrackedFavoriteBadges() => DispatchUi(() =>
+    {
+        var enabled = _data.Enabled && _data.ShowFavoriteStar;
+        foreach (var (_, page) in _pages.ToArray())
+            foreach (var slot in page.Roots.Values.ToArray())
+            {
+                if (!slot.IsCurrent) continue;
+                var show = enabled && _data.FavoriteGameUuids.Contains(slot.BoundUuid);
+                Safely("更新收藏星标", () =>
+                {
+                    if (slot.Decoration is { } decoration && slot.Card is { } card)
+                    {
+                        var game = card.GetValue(_cardGalgameProperty!) as Galgame;
+                        if (game is { Uuid: var uuid } && uuid != Guid.Empty && uuid != slot.BoundUuid)
+                            Refresh(slot);
+                        else decoration.UpdateFavoriteBadge(show && slot.PendingUuid is null);
+                    }
+                    else if (show && page.IsActive) Probe(slot);
+                });
+            }
     });
 
     private void SweepModelWatches()
@@ -597,9 +670,12 @@ public partial class Plugin
     {
         public PageState Page { get; } = page;
         public FrameworkElement Root { get; } = root;
-        public Galgame Expected { get; } = expected;
-        public Guid Uuid { get; } = expected.Uuid;
+        public Galgame Expected { get; set; } = expected;
+        public Guid Uuid => Expected.Uuid;
+        public Guid BoundUuid;
+        public Guid? PendingUuid;
         public FrameworkElement? Card;
+        public bool CardWasUnloaded;
         public Galgame? Game;
         public PlayTypeWatch? Watch;
         public Decoration? Decoration;
@@ -612,13 +688,16 @@ public partial class Plugin
             Root.LayoutUpdated -= LayoutReady;
             Page.Owner.Probe(this);
         });
-        public void ContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
-        {
-            var context = args.NewValue;
-            Page.Owner.DispatchUi(() => Page.Owner.OnBindingChanged(this, sender, context));
-        }
+        public void ContextChanged(FrameworkElement sender, DataContextChangedEventArgs args) =>
+            Page.Owner.Safely("跟随容器数据上下文", () => Page.Owner.OnBindingChanged(this, sender, args.NewValue));
         public void GalgameChanged(DependencyObject sender, DependencyProperty property) =>
-            Page.Owner.DispatchUi(() => Page.Owner.OnBindingChanged(this, null, null));
+            Page.Owner.Safely("跟随封面游戏属性", () => Page.Owner.OnCardModelChanged(this, sender));
+        public void CardUnloaded(object sender, RoutedEventArgs args)
+        {
+            if (!IsCurrent || sender is not FrameworkElement card || !ReferenceEquals(Card, card)) return;
+            CardWasUnloaded = true;
+            Page.Owner.UnregisterCardModel(this, card);
+        }
     }
 
     // 宿主游戏长期存活。订阅不能把未缓存的旧页面强行留在内存中。

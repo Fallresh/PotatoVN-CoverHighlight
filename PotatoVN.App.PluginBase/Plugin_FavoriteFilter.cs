@@ -1,6 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.Linq;
+using System.Linq.Expressions;
 using System.Reflection;
+using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using GalgameManager.WinApp.Base.Models.Filters;
 using HarmonyLib;
@@ -13,6 +18,8 @@ public partial class Plugin
     private FieldInfo? _homeFilterServiceField;
     private object? _favoriteFilterService;
     private int _favoriteMutationDepth;
+    private static Action<object>? _callNativeClearFilters;
+    [ThreadStatic] private static object? _leavingHomeClearService;
 
     private bool OnHomeFilterPage => _homeType is not null && _navigationFrame?.Content?.GetType() == _homeType;
 
@@ -32,7 +39,24 @@ public partial class Plugin
         Patch(filterService, "ClearFilters", [], nameof(AfterNativeFilterReset), postfix: true);
         Patch(homeViewModel, "OnNavigatedTo", [typeof(object)], nameof(BeforeHomeNavigation));
         Patch(homeViewModel, "HandleFilterChanged", [], nameof(BeforeHomeFilterRefresh));
-        Patch(homeViewModel, "ClearAllFilters", [], nameof(AfterHomeClearFilters), postfix: true);
+        Patch(homeViewModel, "ClearAllFilters", [], nameof(BeforeHomeClearFilters));
+
+        var nativeClear = filterService.GetMethod("ClearFilters", Type.EmptyTypes)!;
+        var contract = _homeFilterServiceField.FieldType;
+        var interfaceClear = contract.GetMethod("ClearFilters", Type.EmptyTypes);
+        var moveNext = homeViewModel.GetMethod("OnNavigatedFrom", Type.EmptyTypes)?
+            .GetCustomAttribute<AsyncStateMachineAttribute>()?.StateMachineType.GetMethod("MoveNext",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+        if (!contract.IsInterface || interfaceClear?.ReturnType != typeof(void) ||
+            moveNext?.ReturnType != typeof(void) || moveNext.GetParameters().Length != 0)
+            throw new InvalidOperationException("找不到 1.10.2.0 宿主的离页清筛调用。");
+        var service = Expression.Parameter(typeof(object));
+        _callNativeClearFilters = Expression.Lambda<Action<object>>(
+            Expression.Call(Expression.Convert(service, contract), interfaceClear), service).Compile();
+        harmony.Patch(nativeClear, transpiler: Hook(nameof(KeepFavoriteInNativeClear)));
+        harmony.Patch(moveNext, transpiler: Hook(nameof(MarkHomeDepartureClear)));
+
+        static HarmonyMethod Hook(string name) => new(typeof(Plugin).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!);
 
         void Patch(Type type, string name, Type[] parameters, string callback, bool postfix = false)
         {
@@ -43,6 +67,45 @@ public partial class Plugin
             if (postfix) harmony.Patch(method, postfix: hook);
             else harmony.Patch(method, prefix: hook);
         }
+    }
+
+    private static IEnumerable<CodeInstruction> MarkHomeDepartureClear(IEnumerable<CodeInstruction> instructions)
+    {
+        var original = _owner?._homeFilterServiceField?.FieldType.GetMethod("ClearFilters", Type.EmptyTypes)
+            ?? throw new InvalidOperationException("未定位到宿主清筛接口。");
+        return ReplaceUniqueCall(instructions, original, nameof(ClearOnHomeDeparture));
+    }
+
+    private static IEnumerable<CodeInstruction> KeepFavoriteInNativeClear(IEnumerable<CodeInstruction> instructions) =>
+        ReplaceUniqueCall(instructions, typeof(Collection<FilterBase>).GetMethod(nameof(Collection<FilterBase>.Remove),
+            [typeof(FilterBase)])!, nameof(RemoveDuringNativeClear));
+
+    private static IEnumerable<CodeInstruction> ReplaceUniqueCall(IEnumerable<CodeInstruction> instructions,
+        MethodInfo original, string replacement)
+    {
+        var code = instructions.ToList();
+        var calls = code.Where(i => i.opcode == OpCodes.Callvirt && Equals(i.operand, original)).ToArray();
+        if (calls.Length != 1) throw new InvalidOperationException($"1.10.2.0 清筛调用点不唯一：{original} ({calls.Length})");
+        calls[0].opcode = OpCodes.Call;
+        calls[0].operand = typeof(Plugin).GetMethod(replacement, BindingFlags.Static | BindingFlags.NonPublic)!;
+        return code;
+    }
+
+    private static void ClearOnHomeDeparture(object service)
+    {
+        var previous = _leavingHomeClearService;
+        _leavingHomeClearService = service;
+        try { _callNativeClearFilters!(service); }
+        finally { _leavingHomeClearService = previous; }
+    }
+
+    private static bool RemoveDuringNativeClear(Collection<FilterBase> filters, FilterBase filter)
+    {
+        if (_owner is { } owner && owner.CanReconcileFavoriteFilter && owner._data.FilterFavoritesOnly &&
+            ReferenceEquals(owner._favoriteFilterService, _leavingHomeClearService) &&
+            ReferenceEquals(owner._nativeFilters, filters) && ReferenceEquals(owner._favoriteFilter, filter))
+            return false;
+        return filters.Remove(filter);
     }
 
     private static void BeforeNativeFilterRemoval(object __instance, FilterBase __0)
@@ -79,7 +142,7 @@ public partial class Plugin
         });
     }
 
-    private static void AfterHomeClearFilters(object __instance)
+    private static void BeforeHomeClearFilters(object __instance)
     {
         if (_owner is not { } owner) return;
         owner.Safely("同步原生清除全部过滤", () =>

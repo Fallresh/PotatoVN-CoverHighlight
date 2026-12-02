@@ -1,8 +1,45 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace PotatoVN.App.PluginBase.Models;
+
+public enum FavoriteStarStyle
+{
+    GlassCircle = 0,
+    CornerFold = 1,
+    SoftHaloStar = 2
+}
+
+internal sealed class FavoriteStarStyleConverter : JsonConverter<FavoriteStarStyle>
+{
+    public FavoriteStarStyleConverter() { }
+
+    public override FavoriteStarStyle Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String)
+            return reader.GetString() switch
+            {
+                nameof(FavoriteStarStyle.CornerFold) => FavoriteStarStyle.CornerFold,
+                nameof(FavoriteStarStyle.SoftHaloStar) => FavoriteStarStyle.SoftHaloStar,
+                _ => FavoriteStarStyle.GlassCircle
+            };
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var number))
+            return Normalize((FavoriteStarStyle)number);
+        reader.Skip();
+        return FavoriteStarStyle.GlassCircle;
+    }
+
+    public override void Write(Utf8JsonWriter writer, FavoriteStarStyle value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(Normalize(value).ToString());
+
+    private static FavoriteStarStyle Normalize(FavoriteStarStyle style) => style switch
+    {
+        FavoriteStarStyle.CornerFold or FavoriteStarStyle.SoftHaloStar => style,
+        _ => FavoriteStarStyle.GlassCircle
+    };
+}
 
 public sealed class PluginData
 {
@@ -18,6 +55,8 @@ public sealed class PluginData
     internal const double MaxBorderThickness = 3;
     public bool EnableHoverEffects { get; set; } = true;
     public bool ShowFavoriteStar { get; set; } = true;
+    [JsonConverter(typeof(FavoriteStarStyleConverter))]
+    public FavoriteStarStyle FavoriteStarStyle { get; set; } = FavoriteStarStyle.GlassCircle;
     public bool FilterFavoritesOnly { get; set; }
 
     public HighlightStyleConfig Playing { get; set; } = new("#0284C7", "#38BDF8");

@@ -12,6 +12,7 @@ namespace PotatoVN.App.PluginBase;
 
 public partial class Plugin : IPlugin, IPluginSetting
 {
+    private const string DisplayName = "游玩状态增强显示与特别收藏";
     private readonly SemaphoreSlim _saveGate = new(1, 1);
     private IPotatoVnApi _hostApi = null!;
     private PluginData _data = new();
@@ -21,7 +22,7 @@ public partial class Plugin : IPlugin, IPluginSetting
     public PluginInfo Info { get; } = new()
     {
         Id = new Guid("736a6a15-d3e3-4706-be18-4e9a9deaa149"),
-        Name = "封面高光与特别收藏",
+        Name = DisplayName,
         Description = "为「游戏」和「库」中的封面添加可自定义高光和悬停光效，支持右键特别收藏、星标及原生筛选。"
     };
 

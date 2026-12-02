@@ -23,7 +23,7 @@ public partial class Plugin
             Spacing = 8,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        panel.Children.Add(new TextBlock { Text = "封面高光与特别收藏", FontSize = 20 });
+        panel.Children.Add(new TextBlock { Text = DisplayName, FontSize = 20, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(new TextBlock
         {
             Text = "状态高光与特别收藏按卡片即时刷新；颜色输入需为 #RRGGBB。",
@@ -75,7 +75,7 @@ public partial class Plugin
             finally { resetting = false; }
             await PersistAsync();
         };
-        AddToggle(core, "显示收藏星标", _data.ShowFavoriteStar, value => _data.ShowFavoriteStar = value);
+        AddFavoriteStarRow();
         panel.Children.Add(core);
 
         var colors = new StackPanel { Spacing = 4 };
@@ -113,6 +113,59 @@ public partial class Plugin
         reset.Click += async (_, _) => await ResetPaletteAsync(resetColorEditors);
 
         return panel;
+
+        void AddFavoriteStarRow()
+        {
+            (FavoriteStarStyle Style, string Label)[] choices =
+            [
+                (FavoriteStarStyle.GlassCircle, "暗玻圆标"),
+                (FavoriteStarStyle.CornerFold, "鎏金折角"),
+                (FavoriteStarStyle.SoftHaloStar, "悬浮星芒")
+            ];
+            var toggle = new ToggleSwitch { IsOn = _data.ShowFavoriteStar, OnContent = "开", OffContent = "关" };
+            var picker = new ComboBox { MinWidth = 156, IsEnabled = toggle.IsOn, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(toggle, "显示收藏星标");
+            AutomationProperties.SetName(picker, "收藏星标样式");
+            foreach (var choice in choices) picker.Items.Add(choice.Label);
+            picker.SelectedIndex = Math.Max(0, Array.FindIndex(choices, choice => choice.Style == _data.FavoriteStarStyle));
+
+            var row = new Grid { ColumnSpacing = 8, MinHeight = 34 };
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(new TextBlock { Text = "显示收藏星标", VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+            Grid.SetColumn(toggle, 2);
+            Grid.SetColumn(picker, 1);
+            row.Children.Add(picker);
+            row.Children.Add(toggle);
+            row.SizeChanged += (_, e) =>
+            {
+                // 仅在窄窗口换行，正常设置宽度保持同一行。
+                var narrow = e.NewSize.Width < 342;
+                Grid.SetRow(picker, narrow ? 1 : 0);
+                Grid.SetColumn(picker, narrow ? 0 : 1);
+                Grid.SetColumnSpan(picker, narrow ? 3 : 1);
+            };
+            core.Children.Add(row);
+
+            toggle.Toggled += async (_, _) =>
+            {
+                picker.IsEnabled = toggle.IsOn;
+                if (_data.ShowFavoriteStar == toggle.IsOn) return;
+                _data.ShowFavoriteStar = toggle.IsOn;
+                await PersistAsync(starsOnly: true);
+            };
+            picker.SelectionChanged += async (_, _) =>
+            {
+                if (!toggle.IsOn || picker.SelectedIndex < 0) return;
+                var selected = choices[picker.SelectedIndex].Style;
+                if (_data.FavoriteStarStyle == selected) return;
+                _data.FavoriteStarStyle = selected;
+                await PersistAsync(starsOnly: true);
+            };
+        }
 
         async Task ResetPaletteAsync(IEnumerable<Action> editors)
         {
@@ -305,11 +358,12 @@ public partial class Plugin
             savedNotice.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        async Task PersistAsync()
+        async Task PersistAsync(bool starsOnly = false)
         {
             try
             {
-                RefreshTrackedCards();
+                if (starsOnly) RefreshTrackedFavoriteBadges();
+                else RefreshTrackedCards();
                 await SaveSettingsAsync();
                 SetNotice("");
             }

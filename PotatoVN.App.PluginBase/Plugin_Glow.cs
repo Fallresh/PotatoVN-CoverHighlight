@@ -26,8 +26,8 @@ public partial class Plugin
         private readonly Grid _cover;
         private readonly PointerEventHandler _entered;
         private readonly PointerEventHandler _exited;
-        private readonly Panel? _layoutParent;
-        private readonly Grid? _overlayGrid;
+        private Panel? _layoutParent;
+        private Grid? _overlayGrid;
         // Positioned sibling, behind the cover and outside its rounded composition clip.
         private readonly Canvas _anchor = new() { IsHitTestVisible = false };
         private readonly Canvas _host = new() { IsHitTestVisible = false };
@@ -67,8 +67,6 @@ public partial class Plugin
             _cover = cover;
             _entered = PointerEntered;
             _exited = PointerExited;
-            _layoutParent = VisualTreeHelper.GetParent(cover) as Panel;
-            _overlayGrid = _layoutParent as Grid ?? (_layoutParent is StackPanel stack ? VisualTreeHelper.GetParent(stack) as Grid : null);
             _cover.Loaded += CoverLoaded;
             _cover.Unloaded += CoverUnloaded;
             _cover.SizeChanged += CoverSizeChanged;
@@ -95,7 +93,21 @@ public partial class Plugin
             if (look is { } active && WantsVisuals(active)) EnsureAnchor();
             else HideVisuals();
             UpdateLayoutWatch();
+            // A recycled card can reuse its last valid shape before the next layout pass.
+            if (look is { } next && WantsVisuals(next) && _appliedGeometry is { } geometry && _visuals is not null)
+                ApplyStaticLook(next, geometry);
             SyncGeometry();
+        }
+
+        public void InvalidateBinding()
+        {
+            // Hide first: neither failure nor incomplete layout may leave the old identity visible.
+            CancelPointer();
+            _look = null;
+            _appliedLook = null;
+            _layoutPending = true;
+            HideVisuals();
+            _owner.Safely("移除旧绑定星标", () => UpdateFavoriteBadge(false));
         }
 
         private static bool WantsGlow(Look look) => look.Intensity > 0 && look.Blur > 0;
@@ -105,26 +117,41 @@ public partial class Plugin
 
         private void EnsureAnchor()
         {
-            if (_anchorInserted || _overlayGrid is null || _layoutParent is null) return;
-            FrameworkElement sibling = ReferenceEquals(_overlayGrid, _layoutParent) ? _cover : _layoutParent;
-            var index = _overlayGrid.Children.IndexOf(sibling);
+            if (_anchorInserted) return;
+            // The repeater can publish a bound card before its visual ancestry exists.
+            var layoutParent = VisualTreeHelper.GetParent(_cover) as Panel;
+            var overlayGrid = layoutParent as Grid ??
+                (layoutParent is StackPanel stack ? VisualTreeHelper.GetParent(stack) as Grid : null);
+            if (layoutParent is null || overlayGrid is null) return;
+            FrameworkElement sibling = ReferenceEquals(overlayGrid, layoutParent) ? _cover : layoutParent;
+            var index = overlayGrid.Children.IndexOf(sibling);
             if (index < 0) return;
-            _anchor.Children.Add(_host);
-            var maskStroke = new SolidColorBrush(Colors.White);
-            for (var i = 0; i < GlowOutsets.Length; i++)
+            if (_anchor.Children.Count == 0)
             {
-                var shape = _maskShapes[i] = new Rectangle
+                var maskStroke = new SolidColorBrush(Colors.White);
+                for (var i = 0; i < GlowOutsets.Length; i++)
                 {
-                    IsHitTestVisible = false, Fill = null, Stroke = maskStroke, StrokeThickness = GlowMaskStroke
-                };
-                _host.Children.Add(shape);
-                // Hide rendering, not the alpha source.
-                ElementCompositionPreview.GetElementVisual(shape).Opacity = 0;
+                    var shape = _maskShapes[i] ??= new Rectangle
+                    {
+                        IsHitTestVisible = false, Fill = null, Stroke = maskStroke, StrokeThickness = GlowMaskStroke
+                    };
+                    if (!_host.Children.Contains(shape)) _host.Children.Add(shape);
+                    // Hide rendering, not the alpha source.
+                    ElementCompositionPreview.GetElementVisual(shape).Opacity = 0;
+                }
+                _anchor.Children.Add(_host);
+                _host.Loaded += HostLoaded;
             }
-            _host.Loaded += HostLoaded;
+            _layoutParent = layoutParent;
+            _overlayGrid = overlayGrid;
             SyncGridSlot(sibling);
-            _overlayGrid.Children.Insert(index, _anchor);
             _anchorInserted = true;
+            try { overlayGrid.Children.Insert(index, _anchor); }
+            catch
+            {
+                _anchorInserted = overlayGrid.Children.Contains(_anchor);
+                throw;
+            }
         }
 
         private void SyncGridSlot(FrameworkElement sibling)
@@ -190,7 +217,10 @@ public partial class Plugin
 
         private void SyncGeometry()
         {
-            if (_disposed || !_page.IsActive || _look is not { } look || !_cover.IsLoaded || !WantsVisuals(look)) return;
+            if (_disposed || _look is not { } look || !_cover.IsLoaded || !WantsVisuals(look)) return;
+            // Freeze an already committed appearance on departure, not an outstanding new identity.
+            if (!_page.IsActive && _visuals is { IsVisible: true } && _appliedLook == look) return;
+            if (!_anchorInserted) EnsureAnchor();
             var w = _cover.ActualWidth;
             var h = _cover.ActualHeight;
             var corners = _cover.CornerRadius;
@@ -247,17 +277,22 @@ public partial class Plugin
             var previous = _appliedGeometry;
             if (previous is { } old && (old.Width != w || old.Height != h || old.Radius != radius))
                 _owner.StopCardHover(this);
-            var size = new Vector2((float)w, (float)h);
-            _visuals.Size = size;
+            ApplyStaticLook(look, geometry);
+            _appliedGeometry = geometry;
+            _layoutPending = false;
+            if (_page.IsActive && _pointerInside && WantsHover(look)) _owner.StartCardHover(this);
+        }
+
+        private void ApplyStaticLook(Look look, GeometryState geometry)
+        {
+            var size = new Vector2((float)geometry.Width, (float)geometry.Height);
+            _visuals!.Size = size;
             _glowGroup!.Size = size;
             _glowGroup.CenterPoint = new Vector3(size / 2, 0);
             ApplyGlow(look, size);
-            ApplyOutline(look, size, (float)radius);
-            _appliedGeometry = geometry;
+            ApplyOutline(look, size, (float)geometry.Radius);
             _appliedLook = look;
-            _layoutPending = false;
             _visuals.IsVisible = true;
-            if (_pointerInside && WantsHover(look)) _owner.StartCardHover(this);
         }
 
         private void ApplyOutline(Look look, Vector2 size, float radius)
