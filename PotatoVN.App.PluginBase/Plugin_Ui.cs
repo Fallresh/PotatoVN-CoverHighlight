@@ -54,8 +54,9 @@ public partial class Plugin
         core.Children.Add(coreHeader);
         AddToggle(core, "启用封面高光", _data.Enabled, value => _data.Enabled = value);
         AddToggle(core, "启用渐变", _data.EnableGradient, value => _data.EnableGradient = value);
-        var border = AddNumber(core, "普通边框粗细", _data.BorderThickness, 0, 4, 0.5, value => _data.BorderThickness = value, "px");
-        var favoriteBorder = AddNumber(core, "收藏边框粗细", _data.FavoriteBorderThickness, 0, 4, 0.5, value => _data.FavoriteBorderThickness = value, "px");
+        AddToggle(core, "启用悬停动态光效", _data.EnableHoverEffects, value => _data.EnableHoverEffects = value);
+        var border = AddNumber(core, "普通外扩描边", _data.BorderThickness, 0, PluginData.MaxBorderThickness, 0.5, value => _data.BorderThickness = value, "px");
+        var favoriteBorder = AddNumber(core, "收藏外扩描边", _data.FavoriteBorderThickness, 0, PluginData.MaxBorderThickness, 0.5, value => _data.FavoriteBorderThickness = value, "px");
         var strength = AddNumber(core, "外光晕柔光强度", _data.OuterGlowIntensity * 100, 0, 100, 5,
             value => _data.OuterGlowIntensity = value / 100, "%");
         var radius = AddNumber(core, "外光晕扩散半径", _data.OuterGlowBlurRadius, 0, PluginData.MaxGlowBlurRadius, 0.5,
@@ -82,7 +83,8 @@ public partial class Plugin
         colorHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         colorHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         colorHeader.Children.Add(new TextBlock { Text = "状态与收藏配色定制", FontSize = 17, VerticalAlignment = VerticalAlignment.Center });
-        var reset = new Button { Content = "恢复 VNDB 默认配色", Padding = new Thickness(8, 3, 8, 3) };
+        var reset = new Button { Content = "恢复默认配色", Padding = new Thickness(8, 3, 8, 3) };
+        ToolTipService.SetToolTip(reset, "恢复六组颜色；保留各项开关、外观参数和收藏名单。");
         Grid.SetColumn(reset, 1);
         colorHeader.Children.Add(reset);
         colors.Children.Add(new TextBlock { Text = "启用后按主色 → 尾色（收藏为三段）显示；关闭渐变时只使用主色。", FontSize = 12, TextWrapping = TextWrapping.Wrap });
@@ -96,28 +98,33 @@ public partial class Plugin
         panel.Children.Add(new Expander { Header = colorHeader, Content = colors, IsExpanded = false });
 
         var filter = new StackPanel { Spacing = 3 };
-        AddToggle(filter, "仅看特别收藏", _data.FilterFavoritesOnly, value => _data.FilterFavoritesOnly = value);
-        AddToggle(filter, "显示侧边栏快捷筛选按钮", _data.ShowFavoriteSidebarButton, value => _data.ShowFavoriteSidebarButton = value);
-        panel.Children.Add(new Expander
+        var onlyFavorites = new ToggleSwitch { IsOn = _data.FilterFavoritesOnly, OnContent = "开", OffContent = "关" };
+        AddToggleRow(filter, FavoriteFilterLabel, onlyFavorites);
+        _favoriteFilterToggles.RemoveAll(reference => !reference.TryGetTarget(out _));
+        _favoriteFilterToggles.Add(new WeakReference<ToggleSwitch>(onlyFavorites));
+        onlyFavorites.Toggled += async (_, _) =>
         {
-            Header = "特别收藏筛选（预留）",
-            Content = filter,
-            IsExpanded = false
-        });
+            if (!_syncingFavoriteFilterControls)
+                await SetFavoriteFilterAsync(onlyFavorites.IsOn);
+        };
+        var filterExpander = new Expander { Header = "特别收藏筛选", Content = filter, IsExpanded = false };
+        panel.Children.Add(filterExpander);
 
-        reset.Click += async (_, _) =>
+        reset.Click += async (_, _) => await ResetPaletteAsync(resetColorEditors);
+
+        return panel;
+
+        async Task ResetPaletteAsync(IEnumerable<Action> editors)
         {
             resetting = true;
             try
             {
-                foreach (var resetEditor in resetColorEditors) resetEditor();
+                foreach (var resetEditor in editors) resetEditor();
             }
             finally { resetting = false; }
             RefreshPreviews();
             await PersistAsync();
-        };
-
-        return panel;
+        }
 
         void AddToggle(Panel target, string title, bool initial, Action<bool> set)
         {
@@ -134,6 +141,13 @@ public partial class Plugin
                 RefreshPreviews();
                 await PersistAsync();
             };
+            AddToggleRow(target, title, toggle);
+        }
+
+        static void AddToggleRow(Panel target, string title, ToggleSwitch toggle)
+        {
+            toggle.HorizontalAlignment = HorizontalAlignment.Right;
+            AutomationProperties.SetName(toggle, title);
             var row = new Grid { ColumnSpacing = 8, MinHeight = 34 };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

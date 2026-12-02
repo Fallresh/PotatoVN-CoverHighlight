@@ -22,7 +22,7 @@ public partial class Plugin : IPlugin, IPluginSetting
     {
         Id = new Guid("736a6a15-d3e3-4706-be18-4e9a9deaa149"),
         Name = "封面高光与特别收藏",
-        Description = "为「游戏」和「库」中的游戏封面添加可自定义的游玩状态高光。当前版本不添加收藏菜单、星标或筛选。"
+        Description = "为「游戏」和「库」中的封面添加可自定义高光和悬停光效，支持右键特别收藏、星标及原生筛选。"
     };
 
     public async Task InitializeAsync(IPotatoVnApi hostApi)

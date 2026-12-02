@@ -15,14 +15,15 @@ public sealed class PluginData
     public double FavoriteBorderThickness { get; set; } = 0;
     public double OuterGlowIntensity { get; set; } = DefaultGlowIntensity;
     public double OuterGlowBlurRadius { get; set; } = DefaultGlowBlurRadius;
+    internal const double MaxBorderThickness = 3;
+    public bool EnableHoverEffects { get; set; } = true;
     public bool ShowFavoriteStar { get; set; } = true;
     public bool FilterFavoritesOnly { get; set; }
-    public bool ShowFavoriteSidebarButton { get; set; }
 
     public HighlightStyleConfig Playing { get; set; } = new("#0284C7", "#38BDF8");
     public HighlightStyleConfig Played { get; set; } = new("#16A34A", "#4ADE80");
-    public HighlightStyleConfig WantToPlay { get; set; } = new("#D97706", "#FDE047");
-    public HighlightStyleConfig Shelved { get; set; } = new("#EA580C", "#FDBA74");
+    public HighlightStyleConfig WantToPlay { get; set; } = new("#7C3AED", "#C4B5FD");
+    public HighlightStyleConfig Shelved { get; set; } = new("#475569", "#94A3B8");
     public HighlightStyleConfig Abandoned { get; set; } = new("#DC2626", "#FDA4AF");
     public HighlightStyleConfig Favorite { get; set; } = new("#D97706", "#FEF08A", middleColor: "#F5B700");
     public HashSet<Guid> FavoriteGameUuids { get; set; } = [];
@@ -37,8 +38,8 @@ public sealed class PluginData
             if (data is null) return new PluginData();
 
             var defaults = new PluginData();
-            data.BorderThickness = Bounded(data.BorderThickness, defaults.BorderThickness, 0, 4);
-            data.FavoriteBorderThickness = Bounded(data.FavoriteBorderThickness, defaults.FavoriteBorderThickness, 0, 4);
+            data.BorderThickness = Bounded(data.BorderThickness, defaults.BorderThickness, 0, MaxBorderThickness);
+            data.FavoriteBorderThickness = Bounded(data.FavoriteBorderThickness, defaults.FavoriteBorderThickness, 0, MaxBorderThickness);
             data.OuterGlowIntensity = Bounded(data.OuterGlowIntensity, defaults.OuterGlowIntensity, 0, 1);
             data.OuterGlowBlurRadius = Bounded(data.OuterGlowBlurRadius, defaults.OuterGlowBlurRadius, 0, MaxGlowBlurRadius);
             data.Playing = HighlightStyleConfig.Normalize(data.Playing, defaults.Playing);

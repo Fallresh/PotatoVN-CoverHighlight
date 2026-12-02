@@ -30,6 +30,9 @@ public partial class Plugin
     private Type? _libraryType;
     private Type? _cardType;
     private FieldInfo? _homeGridField;
+    private FieldInfo? _homeFlyoutField;
+    private FieldInfo? _libraryFlyoutField;
+    private Decoration? _hoveredDecoration;
     private FieldInfo? _libraryBindingsField;
     private FieldInfo? _libraryRepeaterField;
     private FieldInfo? _coverField;
@@ -77,7 +80,11 @@ public partial class Plugin
             return;
         }
         if (_unpatch is not null) return;
-        try { InstallPageHooks(); }
+        try
+        {
+            InstallPageHooks();
+            StartFavoriteFeatures();
+        }
         catch (Exception exception)
         {
             LogHighlight("安装页面 Hook 失败", exception);
@@ -92,8 +99,12 @@ public partial class Plugin
         _libraryType = host.GetType(LibraryPageName, true)!;
         _cardType = host.GetType(CardName, true)!;
         _homeGridField = RequireField(_homeType, "GridView");
+        ResolveFavoriteOverflowAnchor(_homeType);
         _libraryBindingsField = RequireField(_libraryType, "Bindings");
-        _libraryRepeaterField = RequireField(RequireNestedType(_libraryType, "LibraryPage_obj1_Bindings"), "obj22");
+        var libraryBindingsType = RequireNestedType(_libraryType, "LibraryPage_obj1_Bindings");
+        _libraryRepeaterField = RequireField(libraryBindingsType, "obj22");
+        _homeFlyoutField = RequireField(_homeType, "GalFlyout");
+        _libraryFlyoutField = RequireField(libraryBindingsType, "obj3");
         _coverField = RequireField(_cardType, "ConnectedElement");
         _cardGalgameProperty = _cardType.GetField("GalgameProperty", BindingFlags.Static | BindingFlags.Public)?.GetValue(null) as DependencyProperty
             ?? throw new MissingFieldException(CardName, "GalgameProperty");
@@ -106,6 +117,7 @@ public partial class Plugin
         var postfix = new HarmonyMethod(typeof(Plugin).GetMethod(nameof(PageConstructorPostfix), BindingFlags.Static | BindingFlags.NonPublic)!);
         foreach (var type in new[] { _homeType, _libraryType })
             harmony.Patch(type.GetConstructor(Type.EmptyTypes) ?? throw new MissingMethodException(type.FullName, ".ctor"), postfix: postfix);
+        InstallFavoriteFilterHooks(host, harmony);
         DiscoverCurrentPage();
     }
 
@@ -128,18 +140,39 @@ public partial class Plugin
         var shell = FindVisual(root, node => node.GetType().FullName == "GalgameManager.Views.ShellPage");
         if (shell is null) return;
         if (RequireField(shell.GetType(), "NavigationFrame").GetValue(shell) is not Frame frame) return;
+        frame.Navigating += OnNavigating;
         frame.Navigated += OnNavigated;
         _navigationFrame = frame;
         if (frame.Content is Page page) AttachPage(page);
     }
 
+    private void OnNavigating(object sender, NavigatingCancelEventArgs args) => Safely("暂停离页悬停", () =>
+    {
+        _hoveredDecoration?.CancelPointer();
+        if (sender is not Frame frame || frame.Content is not Page page || !_pages.TryGetValue(page, out var state)) return;
+        state.IsLeaving = true;
+        // 导航被取消或失败时 Content 不变；下一次 UI 调度恢复当前页的核对，不动静态视觉。
+        page.DispatcherQueue.TryEnqueue(() => Safely("恢复未离开的页面", () =>
+        {
+            if (!state.IsCurrent || !state.IsLeaving || !ReferenceEquals(frame.Content, page)) return;
+            state.IsLeaving = false;
+            state.Scan();
+        }));
+    });
+
     private void OnNavigated(object sender, NavigationEventArgs args) => DispatchUi(() =>
     {
+        _hoveredDecoration?.CancelPointer();
         var current = _navigationFrame?.Content as Page;
         // Navigated 可能早于转场结束；不要拆除上一页（包括 WinUI 缓存页）的视觉层。
         if (current is null) return;
+        if (current.GetType() == _homeType) RestoreFavoriteFilterOnUi();
         AttachPage(current);
-        if (_pages.TryGetValue(current, out var state) && state.IsActive) state.Scan();
+        if (_pages.TryGetValue(current, out var state))
+        {
+            state.IsLeaving = false;
+            state.Scan();
+        }
     });
 
     private void AttachPage(Page page)
@@ -151,10 +184,14 @@ public partial class Plugin
         var bindings = type == _libraryType ? _libraryBindingsField!.GetValue(page) : null;
         var repeater = bindings is null ? null : _libraryRepeaterField!.GetValue(bindings) as ItemsRepeater;
         if (grid is null && repeater is null) throw new InvalidOperationException("找不到白名单游戏容器。");
-        var state = new PageState(this, page, grid, repeater);
+        var favoriteFlyout = (type == _homeType ? _homeFlyoutField!.GetValue(page) :
+            _libraryFlyoutField!.GetValue(bindings)) as MenuFlyout;
+        var state = new PageState(this, page, grid, repeater, favoriteFlyout);
         _pages.Add(page, state);
         try
         {
+            AttachFavoriteMenu(state);
+            Safely("追加游戏页收藏筛选", () => AttachFavoriteOverflow(state));
             page.Loaded += state.Loaded;
             if (grid is not null) grid.ContainerContentChanging += state.ContainerChanging;
             if (repeater is not null)
@@ -182,9 +219,10 @@ public partial class Plugin
         return null;
     }
 
-    private void BindRoot(PageState page, FrameworkElement root, Galgame? expected)
+    private void BindRoot(PageState page, FrameworkElement root, Galgame? expected, bool recycled = false)
     {
-        if (!page.IsCurrent || (!page.IsActive && expected is not null && !page.Roots.ContainsKey(root))) return;
+        // 扫描一时拿不到索引或模型，不等于虚拟化容器已回收。
+        if (!page.IsCurrent || !page.IsActive || (expected is null && !recycled)) return;
         if (page.Roots.TryGetValue(root, out var old))
         {
             if (expected is not null && ReferenceEquals(old.Expected, expected) && old.Uuid == expected.Uuid)
@@ -220,12 +258,12 @@ public partial class Plugin
             Button { Content: FrameworkElement content } when content.GetType() == _cardType => content,
             _ => FindVisual(slot.Root, element => element.GetType() == _cardType) as FrameworkElement
         };
-        if (card?.GetType() != _cardType) card = null;
-        if (!ReferenceEquals(card, slot.Card))
+        // 模板转场中暂不可见时，等新卡片确立；不要因一次空查找拆掉旧装饰。
+        if (card is not null && card.GetType() == _cardType)
         {
-            ReleaseCard(slot);
-            if (card is not null)
+            if (!ReferenceEquals(card, slot.Card))
             {
+                ReleaseCard(slot);
                 if (slot.Page.Cards.TryGetValue(card, out var prior)) Release(prior);
                 slot.Card = card;
                 slot.Page.Cards.Add(card, slot);
@@ -233,8 +271,8 @@ public partial class Plugin
                 card.Loaded += slot.Loaded;
                 card.DataContextChanged += slot.ContextChanged;
             }
+            Refresh(slot);
         }
-        Refresh(slot);
         // 部分虚拟化事件先于容器索引或模板绑定更新，下一次布局重新核对，不沿用旧颜色。
         if (slot.Game is null && slot.Root.IsLoaded && !slot.WaitedForLayout)
         {
@@ -248,13 +286,15 @@ public partial class Plugin
         if (!slot.IsCurrent || !slot.Page.IsActive || slot.Card is not FrameworkElement card ||
             !slot.Root.IsLoaded || !card.IsLoaded) return;
         var game = card.GetValue(_cardGalgameProperty!) as Galgame;
-        if (game is null || !ReferenceEquals(game, slot.Expected) || game.Uuid != slot.Uuid ||
-            !ReferenceEquals(slot.Page.CurrentItem(slot.Root), game) ||
-            (card.DataContext is Galgame context && !ReferenceEquals(context, game)))
+        var item = slot.Page.CurrentItem(slot.Root);
+        if (IsDifferentGame(slot, game) || IsDifferentGame(slot, item) ||
+            IsDifferentGame(slot, card.DataContext as Galgame))
         {
             ClearGame(slot);
             return;
         }
+        // Null is transient during navigation and phased binding. An actual recycle has its own event.
+        if (game is null || item is null) return;
         if (!ReferenceEquals(slot.Game, game))
         {
             ClearGame(slot);
@@ -268,14 +308,14 @@ public partial class Plugin
             }
         }
         var cover = _coverField!.GetValue(card) as Grid;
-        var style = ResolveStyle(game, out var favorite);
+        var style = ResolveStyle(game, out var favorite, out var favoriteStyle);
         var showStar = favorite && _data.ShowFavoriteStar;
-        if (cover is null || !_data.Enabled || style is null || (!style.Enabled && !showStar))
+        if (cover is null || !_data.Enabled || (style is null && !showStar))
         {
             HideDecoration(slot);
             return;
         }
-        if (!_decorations.TryGetValue(card, out var decoration) || !decoration.Matches(cover))
+        if (!_decorations.TryGetValue(card, out var decoration) || !decoration.Matches(slot.Page, slot.Root, cover))
         {
             if (decoration is not null)
             {
@@ -283,20 +323,22 @@ public partial class Plugin
                 decoration.Dispose();
             }
             if (cover.Children.Count == 0) return;
-            decoration = new Decoration(this, cover);
+            decoration = new Decoration(slot.Page, slot.Root, card, cover);
             _decorations.Add(card, decoration);
         }
         slot.Decoration = decoration;
-        var thickness = favorite ? _data.FavoriteBorderThickness : _data.BorderThickness;
-        decoration.Update(style, _data.EnableGradient, style.Enabled ? thickness : 0,
-            style.Enabled ? _data.OuterGlowIntensity : 0, _data.OuterGlowBlurRadius, showStar);
+        var thickness = favoriteStyle ? _data.FavoriteBorderThickness : _data.BorderThickness;
+        decoration.Update(style, _data.EnableGradient, style is null ? 0 : thickness,
+            style is null ? 0 : _data.OuterGlowIntensity, _data.OuterGlowBlurRadius, showStar, favoriteStyle,
+            _data.EnableHoverEffects);
     }
 
-    private HighlightStyleConfig? ResolveStyle(Galgame game, out bool favorite)
+    private HighlightStyleConfig? ResolveStyle(Galgame game, out bool favorite, out bool favoriteStyle)
     {
         favorite = _data.FavoriteGameUuids.Contains(game.Uuid);
-        if (favorite) return _data.Favorite;
-        return game.PlayType switch
+        favoriteStyle = favorite && _data.Favorite.Enabled;
+        if (favoriteStyle) return _data.Favorite;
+        var statusStyle = game.PlayType switch
         {
             PlayType.Playing => _data.Playing,
             PlayType.Played => _data.Played,
@@ -305,6 +347,29 @@ public partial class Plugin
             PlayType.Abandoned => _data.Abandoned,
             _ => null
         };
+        return statusStyle is { Enabled: true } ? statusStyle : null;
+    }
+
+    private void StartCardHover(Decoration decoration)
+    {
+        if (_uninstalling || _unpatch is null || !_data.Enabled || !_data.EnableHoverEffects) return;
+        if (ReferenceEquals(_hoveredDecoration, decoration)) return;
+        StopCardHover();
+        _hoveredDecoration = decoration;
+        try { if (!decoration.StartHover()) _hoveredDecoration = null; }
+        catch
+        {
+            StopCardHover(decoration);
+            throw;
+        }
+    }
+
+    private void StopCardHover(Decoration? only = null)
+    {
+        var previous = _hoveredDecoration;
+        if (previous is null || (only is not null && !ReferenceEquals(previous, only))) return;
+        _hoveredDecoration = null;
+        Safely("停止悬停光效", previous.StopHover);
     }
 
     private void ClearGame(RootState slot)
@@ -325,18 +390,14 @@ public partial class Plugin
         slot.Decoration = null;
     }
 
+    private static bool IsDifferentGame(RootState slot, Galgame? game) =>
+        game is not null && (!ReferenceEquals(game, slot.Expected) || game.Uuid != slot.Uuid);
+
     private void OnBindingChanged(RootState slot, FrameworkElement? sender, object? newContext)
     {
-        if (!slot.IsCurrent) return;
-        // 非活动页忽略一般刷新；确实发生换绑时仍立即隐藏旧外观。
+        if (!slot.IsCurrent || !slot.Page.IsActive) return;
         if ((ReferenceEquals(sender, slot.Card) || ReferenceEquals(sender, slot.Root)) &&
-            newContext is Galgame context && (!ReferenceEquals(context, slot.Expected) || context.Uuid != slot.Uuid))
-            ClearGame(slot);
-        if (sender is null && slot.Card?.GetValue(_cardGalgameProperty!) is not Galgame)
-            ClearGame(slot);
-        else if (sender is null && slot.Card?.GetValue(_cardGalgameProperty!) is Galgame game &&
-                 (!ReferenceEquals(game, slot.Expected) || game.Uuid != slot.Uuid))
-            ClearGame(slot);
+            IsDifferentGame(slot, newContext as Galgame)) ClearGame(slot);
         Probe(slot);
     }
 
@@ -365,6 +426,8 @@ public partial class Plugin
     private void DetachPage(PageState page)
     {
         _pages.Remove(page.Page);
+        DetachFavoriteOverflow(page);
+        if (page.FavoriteFlyout is { } flyout) DetachFavoriteMenu(flyout);
         Safely("解绑页面加载", () => page.Page.Loaded -= page.Loaded);
         if (page.Grid is { } grid) Safely("解绑 GridView", () => grid.ContainerContentChanging -= page.ContainerChanging);
         if (page.Repeater is { } repeater)
@@ -375,13 +438,13 @@ public partial class Plugin
         foreach (var root in page.Roots.Values.ToArray()) Release(root);
     }
 
-    private void RefreshTrackedCards() => DispatchUi(() =>
+    private void RefreshTrackedCards(Guid? uuid = null) => DispatchUi(() =>
     {
         SweepModelWatches();
         foreach (var (_, page) in _pages.ToArray())
             if (page.IsActive)
                 foreach (var slot in page.Roots.Values.ToArray())
-                    Safely("刷新卡片", () => Probe(slot));
+                    if (uuid is null || slot.Uuid == uuid) Safely("刷新卡片", () => Probe(slot));
     });
 
     private void SweepModelWatches()
@@ -396,7 +459,13 @@ public partial class Plugin
 
     private void StopHighlightHooksOnUi()
     {
-        if (_navigationFrame is { } frame) Safely("解绑导航", () => frame.Navigated -= OnNavigated);
+        StopCardHover();
+        StopFavoriteFeatures();
+        if (_navigationFrame is { } frame)
+        {
+            Safely("解绑导航前事件", () => frame.Navigating -= OnNavigating);
+            Safely("解绑导航完成事件", () => frame.Navigated -= OnNavigated);
+        }
         _navigationFrame = null;
         foreach (var (_, page) in _pages.ToArray()) Safely("清理页面", () => DetachPage(page));
         foreach (var (card, decoration) in _decorations.ToArray())
@@ -455,16 +524,20 @@ public partial class Plugin
         catch { /* 日志本身失败时也不能向宿主抛出。 */ }
     }
 
-    private sealed class PageState(Plugin plugin, Page page, GridView? grid, ItemsRepeater? repeater)
+    private sealed class PageState(Plugin plugin, Page page, GridView? grid, ItemsRepeater? repeater, MenuFlyout? flyout)
     {
         public Plugin Owner { get; } = plugin;
         public Page Page { get; } = page;
         public GridView? Grid { get; } = grid;
         public ItemsRepeater? Repeater { get; } = repeater;
+        public MenuFlyout? FavoriteFlyout { get; } = flyout;
+        public FavoriteOverflow? Overflow { get; set; }
         public Dictionary<FrameworkElement, RootState> Roots { get; } = new();
         public Dictionary<FrameworkElement, RootState> Cards { get; } = new();
         public bool IsCurrent => Owner._pages.TryGetValue(Page, out var state) && ReferenceEquals(state, this);
-        public bool IsActive => Page.IsLoaded && (Owner._navigationFrame is null || ReferenceEquals(Owner._navigationFrame.Content, Page));
+        public bool IsLeaving { get; set; }
+        public bool IsActive => !IsLeaving && Page.IsLoaded &&
+            (Owner._navigationFrame is null || ReferenceEquals(Owner._navigationFrame.Content, Page));
 
         public Galgame? CurrentItem(FrameworkElement root)
         {
@@ -491,6 +564,7 @@ public partial class Plugin
         {
             if (!IsCurrent) return;
             Owner.DiscoverCurrentPage();
+            Owner.Safely("追加游戏页收藏筛选", () => Owner.AttachFavoriteOverflow(this));
             Scan();
         });
         public void ContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
@@ -499,8 +573,9 @@ public partial class Plugin
             Owner.Safely("读取 GridView 容器事件", () =>
             {
                 if (!ReferenceEquals(sender, Grid) || args.ItemContainer is not GridViewItem root) return;
-                var expected = args.InRecycleQueue ? null : args.Item as Galgame;
-                Owner.DispatchUi(() => Owner.BindRoot(this, root, expected));
+                var recycled = args.InRecycleQueue;
+                var expected = recycled ? null : args.Item as Galgame;
+                Owner.DispatchUi(() => Owner.BindRoot(this, root, expected, recycled));
             });
         }
         public void ElementPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args) =>
@@ -514,7 +589,7 @@ public partial class Plugin
             Owner.Safely("读取 ItemsRepeater 回收事件", () =>
             {
                 if (ReferenceEquals(sender, Repeater) && args.Element is FrameworkElement root)
-                    Owner.DispatchUi(() => Owner.BindRoot(this, root, null));
+                    Owner.DispatchUi(() => Owner.BindRoot(this, root, null, recycled: true));
             });
     }
 
